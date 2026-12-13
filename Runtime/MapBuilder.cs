@@ -13,6 +13,7 @@ namespace Cartography
         {
             public int layer;
             public Vector2 a, b;
+            public bool drawn, blocks;
         }
 
         readonly List<MapRegion> regions = new();
@@ -64,10 +65,15 @@ namespace Cartography
                 regions[b].neighbours.Add(a);
         }
 
-        /// <summary>Draws a wall from one world point to another (heights are ignored).</summary>
-        public void AddWall(int layer, Vector3 from, Vector3 to)
+        /// <summary>Adds a wall from one world point to another (heights are ignored).</summary>
+        /// <param name="blocksSight">Nothing is revealed past it (<see cref="RevealLimit.Walls"/>). False for a fence.</param>
+        /// <param name="drawn">False for something that blocks sight but isn't inked, such as a closed door.</param>
+        public void AddWall(int layer, Vector3 from, Vector3 to, bool blocksSight = true, bool drawn = true)
         {
-            walls.Add(new Wall { layer = layer, a = new Vector2(from.x, from.z), b = new Vector2(to.x, to.z) });
+            walls.Add(new Wall
+            {
+                layer = layer, a = new Vector2(from.x, from.z), b = new Vector2(to.x, to.z), blocks = blocksSight, drawn = drawn,
+            });
         }
 
         public MapFeature AddFeature(MapFeature feature)
@@ -177,13 +183,15 @@ namespace Cartography
         {
             float cell = layer.CellSize;
             float half = WallThickness * 0.5f;
+            // Thick enough that no row of cells slips through, whichever way the wall runs.
+            float blockHalf = Mathf.Max(half, cell * 0.75f);
             foreach (var wall in walls)
             {
                 if (wall.layer != layer.Index)
                     continue;
                 var a = wall.a - layer.Origin;
                 var b = wall.b - layer.Origin;
-                float reach = half + cell;
+                float reach = Mathf.Max(half, blockHalf) + cell;
                 int x0 = Mathf.Max(0, Mathf.FloorToInt((Mathf.Min(a.x, b.x) - reach) / cell));
                 int x1 = Mathf.Min(layer.Width - 1, Mathf.CeilToInt((Mathf.Max(a.x, b.x) + reach) / cell));
                 int y0 = Mathf.Max(0, Mathf.FloorToInt((Mathf.Min(a.y, b.y) - reach) / cell));
@@ -196,10 +204,12 @@ namespace Cartography
                     var p = new Vector2((x + 0.5f) * cell, (y + 0.5f) * cell);
                     float t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / lengthSq);
                     float d = Vector2.Distance(p, a + ab * t);
-                    float cover = Mathf.Clamp01((half - d) / cell + 0.5f);
+                    int i = y * layer.Width + x;
+                    if (wall.blocks && d <= blockHalf)
+                        layer.blocked[i] = true;
+                    float cover = wall.drawn ? Mathf.Clamp01((half - d) / cell + 0.5f) : 0f;
                     if (cover <= 0f)
                         continue;
-                    int i = y * layer.Width + x;
                     byte v = (byte)(cover * 255f);
                     if (v > layer.walls[i])
                         layer.walls[i] = v;

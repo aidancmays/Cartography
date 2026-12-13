@@ -9,7 +9,9 @@ namespace Cartography.Masonry
     /// Makes a <see cref="Map"/> from a built <see cref="LayoutBuilder"/>: one region per piece (its bounds), one
     /// layer per level (<see cref="Piece.Level"/>: the builder's own set is layer 0, the levels it links down to are
     /// 1, 2...), pieces joined by sockets become neighbours, and every boundary that drew a fence or wall becomes a
-    /// wall, with a gap where its socket was joined. Stairs between levels (<see cref="LevelLink"/>) become
+    /// wall, with a gap where its socket was joined. Generated borders are walls too, read
+    /// from the art as it stands, so a game's changes to them count. Styles given as see-through are drawn but hide
+    /// nothing; doors hide what is behind them until someone steps through. Stairs between levels (<see cref="LevelLink"/>) become
     /// features of kind <see cref="StairsKind"/> on both layers they join.
     /// </summary>
     public static class MasonryMap
@@ -39,7 +41,9 @@ namespace Cartography.Masonry
 
         /// <summary>Builds the map of the builder's last build. Region ids follow <see cref="LayoutBuilder.Pieces"/>.</summary>
         /// <param name="feature">Called for every piece, to add features of the game's own (objectives, exits...).</param>
-        public static Map Build(LayoutBuilder builder, Options? options = null, Action<Piece, int, MapBuilder> feature = null)
+        /// <param name="seeThrough">Styles people see past, such as fences and grates. Every other style is a solid wall.</param>
+        public static Map Build(LayoutBuilder builder, Options? options = null, Action<Piece, int, MapBuilder> feature = null,
+            IReadOnlyCollection<BoundaryStyle> seeThrough = null)
         {
             var o = options ?? Options.Default;
             var map = new MapBuilder
@@ -83,7 +87,7 @@ namespace Cartography.Masonry
 
                 foreach (var boundary in piece.Boundaries)
                     if (boundary != null && boundary.Drawn)
-                        AddWall(map, piece.Level, boundary, o.doorWidth);
+                        AddWall(map, piece.Level, boundary, o.doorWidth, !Has(seeThrough, boundary.Style));
 
                 foreach (var link in piece.GetComponentsInChildren<LevelLink>(true))
                 {
@@ -95,6 +99,8 @@ namespace Cartography.Masonry
 
                 feature?.Invoke(piece, id, map);
             }
+
+            AddBorders(map, builder, seeThrough);
 
             // Pieces that stand on another level's link (the foot of the stairs) are joined to the piece above.
             foreach (var piece in pieces)
@@ -129,7 +135,89 @@ namespace Cartography.Masonry
             return -1;
         }
 
-        static void AddWall(MapBuilder map, int layer, Boundary boundary, float doorWidth)
+        static bool Has(IReadOnlyCollection<BoundaryStyle> styles, BoundaryStyle style)
+        {
+            if (styles != null)
+                foreach (var s in styles)
+                    if (s == style)
+                        return true;
+            return false;
+        }
+
+        // The generated borders, from the segments and door frames standing under the builder.
+        static void AddBorders(MapBuilder map, LayoutBuilder builder, IReadOnlyCollection<BoundaryStyle> seeThrough)
+        {
+            for (int level = 0; level < builder.Levels.Count; level++)
+            {
+                var set = builder.Levels[level].Set;
+                if (set == null || !set.GeneratedBorders || set.GridSize <= 0f)
+                    continue;
+
+                // Every style that can stand here: the set's own, and the ones a game swaps in.
+                var styles = new HashSet<BoundaryStyle> { set.DefaultBoundary };
+                foreach (var rule in set.BoundaryRules)
+                    styles.Add(rule.style);
+                if (seeThrough != null)
+                    styles.UnionWith(seeThrough);
+                styles.Remove(null);
+                var segments = new Dictionary<string, BoundaryStyle>();
+                var doors = new Dictionary<string, BoundaryStyle>();
+                float post = 0f;
+                foreach (var style in styles)
+                {
+                    post = Mathf.Max(post, style.PostWidth);
+                    if (style.Segment != null)
+                        segments[style.Segment.name + Clone] = style;
+                    if (style.DoorFrame != null)
+                        doors[style.DoorFrame.name + Clone] = style;
+                }
+
+                // A grid corner, to find the ends of segments that stop at a post.
+                var cells = new List<BorderCell>();
+                foreach (var piece in builder.Pieces)
+                    if (piece != null && piece.Level == level)
+                    {
+                        BorderBuilder.Cells(builder.transform, piece, 0, set.GridSize, cells);
+                        break;
+                    }
+                if (cells.Count == 0)
+                    continue;
+                var corner = cells[0].center + new Vector3(set.GridSize, 0f, set.GridSize) * 0.5f;
+
+                string name = level == 0 ? LayoutBuilder.BordersName : $"{LayoutBuilder.BordersName} ({set.name})";
+                foreach (Transform borders in builder.transform)
+                {
+                    // Switched off: borders that were drawn again and are about to be destroyed.
+                    if (borders.name != name || !borders.gameObject.activeSelf || borders.TryGetComponent<Piece>(out _))
+                        continue;
+                    foreach (Transform part in borders)
+                    {
+                        bool door = doors.TryGetValue(part.name, out var style);
+                        if (!door && !segments.TryGetValue(part.name, out style))
+                            continue;
+                        var along = part.localRotation * Vector3.right;
+                        float length = door ? style.OpeningWidth
+                            : style.SegmentLength * Mathf.Abs(part.localScale.x / style.Segment.transform.localScale.x);
+                        var a = ToCorner(part.localPosition - along * (length * 0.5f), along, corner, set.GridSize, post);
+                        var b = ToCorner(part.localPosition + along * (length * 0.5f), along, corner, set.GridSize, post);
+                        map.AddWall(level, borders.TransformPoint(a), borders.TransformPoint(b),
+                            blocksSight: door || !Has(seeThrough, style), drawn: !door);
+                    }
+                }
+            }
+        }
+
+        const string Clone = "(Clone)";
+
+        // Segments stop short of the post at a grid corner: carries the end on to the corner, so walls close there.
+        static Vector3 ToCorner(Vector3 end, Vector3 along, Vector3 corner, float grid, float postWidth)
+        {
+            float off = Vector3.Dot(end - corner, along);
+            float gap = Mathf.Round(off / grid) * grid - off;
+            return Mathf.Abs(gap) <= postWidth * 0.5f + 0.1f ? end + along * gap : end;
+        }
+
+        static void AddWall(MapBuilder map, int layer, Boundary boundary, float doorWidth, bool blocks)
         {
             var t = boundary.transform;
             var centre = t.position;
@@ -143,7 +231,7 @@ namespace Cartography.Masonry
             var socket = boundary.Socket;
             if (socket == null || !socket.IsJoined || doorWidth <= 0f)
             {
-                map.AddWall(layer, a, b);
+                map.AddWall(layer, a, b, blocks);
                 return;
             }
 
@@ -152,9 +240,9 @@ namespace Cartography.Masonry
             float gapFrom = Mathf.Clamp(along - doorWidth * 0.5f, 0f, boundary.Length);
             float gapTo = Mathf.Clamp(along + doorWidth * 0.5f, 0f, boundary.Length);
             if (gapFrom > 0.05f)
-                map.AddWall(layer, a, a + right * gapFrom);
+                map.AddWall(layer, a, a + right * gapFrom, blocks);
             if (gapTo < boundary.Length - 0.05f)
-                map.AddWall(layer, a + right * gapTo, b);
+                map.AddWall(layer, a + right * gapTo, b, blocks);
         }
     }
 }

@@ -4,8 +4,8 @@ using UnityEngine;
 namespace Cartography
 {
     /// <summary>
-    /// One room or area of a map: a box footprint turned about Y, on one layer. Revealing is limited to the region
-    /// the viewer stands in and the regions joined to it, so walls between unconnected rooms keep their secrets.
+    /// One room or area of a map: a box footprint turned about Y, on one layer. How far
+    /// revealing reaches from it is up to <see cref="RevealLimit"/>.
     /// </summary>
     public sealed class MapRegion
     {
