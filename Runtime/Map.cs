@@ -4,6 +4,17 @@ using UnityEngine;
 
 namespace Cartography
 {
+    /// <summary>What holds back <see cref="Map.RevealAround"/> within its radius.</summary>
+    public enum RevealLimit
+    {
+        /// <summary>Walls that block sight: everything reached over open floor is revealed, joined regions or not.</summary>
+        Walls,
+        /// <summary>Only the region stood in and those joined to it. Straight edges show where a near one isn't joined.</summary>
+        JoinedRegions,
+        /// <summary>Nothing: a plain circle, rooms behind walls included.</summary>
+        None,
+    }
+
     /// <summary>
     /// A map of a place made of regions on one or more layers, which is revealed as people move through it. Build one
     /// with <see cref="MapBuilder"/>; show a layer with <see cref="MapView"/>. Nothing here is networked: every
@@ -73,23 +84,35 @@ namespace Cartography
         }
 
         /// <summary>
-        /// Reveals around someone standing at a point: cells within the radius, limited to the region they stand in
-        /// and (with <paramref name="neighbours"/>) the regions joined to it. Someone over no region reveals nothing.
+        /// Reveals around someone standing at a point: cells within the radius, held back by
+        /// <paramref name="limit"/>. Someone over no region reveals nothing.
         /// </summary>
         /// <returns>The region they stand in, or -1.</returns>
-        public int RevealAround(Vector3 world, float radius, float soft = 2f, bool neighbours = true)
+        public int RevealAround(Vector3 world, float radius, float soft = 2f, RevealLimit limit = RevealLimit.Walls)
         {
             int id = RegionAt(world);
             if (id < 0)
                 return -1;
             var region = regions[id];
             var layer = Layer(region.Layer);
-            allowedScratch.Clear();
-            allowedScratch.Add(id);
-            if (neighbours)
-                foreach (int n in region.neighbours)
-                    allowedScratch.Add(n);
-            if (layer.Reveal(world, radius, soft, allowedScratch.Contains))
+            bool changed;
+            switch (limit)
+            {
+                case RevealLimit.Walls:
+                    changed = layer.RevealOpen(world, radius, soft);
+                    break;
+                case RevealLimit.JoinedRegions:
+                    allowedScratch.Clear();
+                    allowedScratch.Add(id);
+                    foreach (int n in region.neighbours)
+                        allowedScratch.Add(n);
+                    changed = layer.Reveal(world, radius, soft, allowedScratch.Contains);
+                    break;
+                default:
+                    changed = layer.Reveal(world, radius, soft);
+                    break;
+            }
+            if (changed)
                 Revealed?.Invoke(this);
             return id;
         }
@@ -223,7 +246,7 @@ namespace Cartography
             return true;
         }
 
-        static void WriteVarint(List<byte> into, uint value)
+        internal static void WriteVarint(List<byte> into, uint value)
         {
             while (value >= 0x80)
             {
@@ -233,7 +256,7 @@ namespace Cartography
             into.Add((byte)value);
         }
 
-        static bool ReadVarint(byte[] data, ref int p, out uint value)
+        internal static bool ReadVarint(byte[] data, ref int p, out uint value)
         {
             value = 0;
             int shift = 0;

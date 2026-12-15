@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0
+
+- `Map.RevealAround` takes a `RevealLimit`. The new default, `Walls`, reveals everything reached over open floor within
+  the radius and stops at walls that block sight. `JoinedRegions` is how it worked before (straight edges where a near
+  region wasn't joined); `None` reveals the whole circle.
+- `MapBuilder.AddWall`: `blocksSight` and `drawn`.
+- `Cartography.Masonry`: walls and fences of generated borders are on the map too, and `MasonryMap.Build` takes the
+  styles people see past (`seeThrough`). Needs Masonry 0.11.0.
+
+## 0.3.0
+
+- Drawing on the map: `MapStroke` (a line in world metres on one layer), `MapDrawing` (everyone's strokes, finding the
+  ones a brush touches, a point budget per owner, packing for the network) and `MapInk` (draws them over a `MapView`).
+
 ## 0.2.0
 
 - `MapView.LocalToWorld` and `MapView.ShownCentre`, for panning and zooming about the cursor.

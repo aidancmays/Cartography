@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace Cartography
@@ -28,6 +29,10 @@ namespace Cartography
         internal readonly byte[] floor;
         internal readonly byte[] walls;
         internal readonly byte[] seen;
+        /// <summary>Cells under a wall nobody sees past.</summary>
+        internal readonly bool[] blocked;
+        readonly Queue<int> open = new();
+        bool[] reached = Array.Empty<bool>();
         /// <summary>Region id + 1 per cell, 0 = outside every region.</summary>
         internal readonly ushort[] region;
 
@@ -49,6 +54,7 @@ namespace Cartography
             floor = new byte[n];
             walls = new byte[n];
             seen = new byte[n];
+            blocked = new bool[n];
             region = new ushort[n];
         }
 
@@ -181,6 +187,94 @@ namespace Cartography
                         changed = true;
                     }
                 }
+            }
+            if (changed)
+                MarkRevealed();
+            return changed;
+        }
+
+        /// <summary>
+        /// Reveals within <paramref name="radius"/> of a point like <see cref="Reveal"/>, but only floor that can be
+        /// reached inside the radius without crossing a wall that blocks sight, and those walls themselves.
+        /// </summary>
+        /// <returns>True if anything new was revealed.</returns>
+        public bool RevealOpen(Vector3 world, float radius, float soft)
+        {
+            if (!TryCell(world, out int sx, out int sy))
+                return false;
+            int r = Mathf.CeilToInt(radius / CellSize) + 1;
+            int x0 = Mathf.Max(0, sx - r), x1 = Mathf.Min(Width - 1, sx + r);
+            int y0 = Mathf.Max(0, sy - r), y1 = Mathf.Min(Height - 1, sy + r);
+            int across = x1 - x0 + 1, count = across * (y1 - y0 + 1);
+            if (reached.Length < count)
+                reached = new bool[count];
+            Array.Clear(reached, 0, count);
+            open.Clear();
+
+            float Distance(int x, int y)
+            {
+                float dx = Origin.x + (x + 0.5f) * CellSize - world.x, dz = Origin.y + (y + 0.5f) * CellSize - world.z;
+                return Mathf.Sqrt(dx * dx + dz * dz);
+            }
+
+            void Reach(int x, int y)
+            {
+                if (x < x0 || x > x1 || y < y0 || y > y1 || Distance(x, y) > radius)
+                    return;
+                int k = (y - y0) * across + x - x0;
+                if (reached[k])
+                    return;
+                reached[k] = true;
+                int i = y * Width + x;
+                if (!blocked[i] && region[i] != 0)
+                    open.Enqueue(i);
+            }
+
+            // The thick of a wall where two meet, which the flood can't touch: without it corners keep a bare speck.
+            bool NearReached(int cx, int cy)
+            {
+                for (int y = Mathf.Max(y0, cy - 2); y <= Mathf.Min(y1, cy + 2); y++)
+                for (int x = Mathf.Max(x0, cx - 2); x <= Mathf.Min(x1, cx + 2); x++)
+                    if (reached[(y - y0) * across + x - x0])
+                        return true;
+                return false;
+            }
+
+            Reach(sx, sy);
+            if (blocked[sy * Width + sx])
+            {
+                // Standing in the wall itself (in a doorway): both sides of it.
+                int near = Mathf.CeilToInt(1f / CellSize);
+                for (int y = sy - near; y <= sy + near; y++)
+                for (int x = sx - near; x <= sx + near; x++)
+                    if (x >= x0 && x <= x1 && y >= y0 && y <= y1 && !blocked[y * Width + x] && region[y * Width + x] != 0)
+                        Reach(x, y);
+            }
+            while (open.Count > 0)
+            {
+                int i = open.Dequeue();
+                int x = i % Width, y = i / Width;
+                // Straight steps only, so it can't slip between two wall cells that touch at a corner.
+                Reach(x - 1, y);
+                Reach(x + 1, y);
+                Reach(x, y - 1);
+                Reach(x, y + 1);
+            }
+
+            float s = Mathf.Max(soft, 0.001f);
+            bool changed = false;
+            for (int y = y0; y <= y1; y++)
+            for (int x = x0; x <= x1; x++)
+            {
+                int i = y * Width + x;
+                // Ground outside every region holds no secrets, and the hatching round the rooms is drawn there.
+                if (!reached[(y - y0) * across + x - x0] && region[i] != 0 && !(blocked[i] && NearReached(x, y)))
+                    continue;
+                byte v = (byte)(Mathf.Clamp01((radius - Distance(x, y)) / s) * 255f);
+                if (v <= seen[i])
+                    continue;
+                seen[i] = v;
+                changed = true;
             }
             if (changed)
                 MarkRevealed();
